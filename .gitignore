@@ -1,3 +1,7 @@
 # секреты — не публиковать
 github.txt
 *.token
+
+# локальный предпросмотр (dev-only)
+serve.ps1
+.claude/
