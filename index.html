@@ -415,8 +415,9 @@ const uid = () => "m" + Date.now().toString(36) + Math.random().toString(36).sli
 
 function normalizeStatus(raw){
   const s = (raw||"").toString().toLowerCase().trim();
+  if(/снят[оаы]?\s+с\s+контрол/.test(s)) return "исполнено";
   if(/исполн|выполн|заверш/.test(s) || s === "done") return "исполнено";
-  if(/работ|процесс/.test(s) || s === "in progress") return "в работе";
+  if(/работ|процесс|контрол/.test(s) || s === "in progress") return "в работе";
   return "не начато";
 }
 
@@ -497,8 +498,10 @@ function parseCSV(text){
   return rows.filter(r => r.some(c => c.trim() !== ""));
 }
 
-function findCol(headers, keywords){
+function findCol(headers, keywords, exclude){
+  exclude = exclude || [];
   for(let i=0;i<headers.length;i++){
+    if(exclude.includes(i)) continue;
     const h = headers[i].toLowerCase();
     if(keywords.some(k => h.includes(k))) return i;
   }
@@ -522,15 +525,32 @@ async function syncFromSheet(silent){
   const rows = parseCSV(text);
   if(!rows.length){ if(!silent) toast("Таблица пуста", true); return; }
 
-  const headers = rows[0].map(h => h.trim());
+  // Строка заголовков может быть не первой: над ней бывают титульные строки
+  // («ИНФОРМАЦИЯ», подзаголовок, дата). Ищем строку с максимумом ключевых слов колонок.
+  const groups = [/поручен|задач/, /срок|дедлайн/, /статус|состояни/, /ответствен|исполнит/, /форма заверш|форма закрыт|результат/, /дата/];
+  let headerRow = -1, bestScore = 0;
+  for(let i=0;i<rows.length;i++){
+    const joined = rows[i].join(" ").toLowerCase();
+    let score = 0;
+    groups.forEach(g => { if(g.test(joined)) score++; });
+    if(score > bestScore){ bestScore = score; headerRow = i; }
+  }
+  if(headerRow === -1 || bestScore < 2){
+    if(!silent) toast('Не найдена строка заголовков (колонки «Поручение», «Срок», «Статус»…). Проверьте таблицу.', true);
+    return;
+  }
+
+  const headers = rows[headerRow].map(h => h.replace(/\s+/g," ").trim());
   const ci = {
-    text:     findCol(headers, ["поручен","задач","текст"]),
-    dateGiven:findCol(headers, ["дата поруч","дата выдач","дата совещ"]),
+    dateGiven:findCol(headers, ["дата поруч","дата выдач","дата совещ","дата"]),
     deadline: findCol(headers, ["срок","дедлайн"]),
     resp:     findCol(headers, ["ответствен","исполнит"]),
     status:   findCol(headers, ["статус","состояни"]),
     doneForm: findCol(headers, ["форма заверш","форма закрыт","результат"]),
   };
+  // Колонка «Поручение»: содержит «поручен», но это НЕ колонка даты/срока/и т.п.
+  ci.text = findCol(headers, ["поручен","задач","текст"],
+    [ci.dateGiven, ci.deadline, ci.resp, ci.status, ci.doneForm]);
 
   if(ci.text === -1){
     if(!silent) toast('Не найдена колонка «Поручение». Проверьте заголовки таблицы.', true);
@@ -545,7 +565,7 @@ async function syncFromSheet(silent){
 
   const nowISO = new Date().toISOString();
   const fresh = [];
-  for(let r=1;r<rows.length;r++){
+  for(let r=headerRow+1;r<rows.length;r++){
     const row = rows[r];
     const text = (ci.text>-1 ? row[ci.text] : "").trim();
     if(!text) continue;
