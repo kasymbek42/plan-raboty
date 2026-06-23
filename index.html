@@ -475,6 +475,88 @@ function escapeHtml(s){
 }
 
 /* ============================================================
+   РАЗБОР ЕСТЕСТВЕННОГО ЯЗЫКА (для голосового/текстового ввода)
+   Извлекает срок исполнения и ответственного из формулировки
+   вида «Камалову до 29 июня предоставить …».
+   ============================================================ */
+function cap(w){ return w ? w.charAt(0).toUpperCase()+w.slice(1) : w; }
+function lastDayOfMonth(y,m){ return new Date(y, m+1, 0).getDate(); }
+function monthIndex(w){
+  // порядок важен: «мар» проверяется раньше «ма»
+  const stems = [["янв",0],["фев",1],["мар",2],["апр",3],["ма",4],["июн",5],["июл",6],["авг",7],["сен",8],["окт",9],["ноя",10],["дек",11]];
+  for(const [st,i] of stems){ if(w.startsWith(st)) return i; }
+  return -1;
+}
+const MONTH_RE = "(январ[ья]|феврал[ья]|март[а]?|апрел[ья]|ма[йя]|июн[ья]|июл[ья]|август[а]?|сентябр[ья]|октябр[ья]|ноябр[ья]|декабр[ья])";
+
+// Возвращает дату срока в формате yyyy-mm-dd (для input[type=date]) или ""
+function parseDeadlineFromText(text){
+  const s = (text||"").toLowerCase();
+  const today = new Date(); today.setHours(0,0,0,0);
+  const curY = today.getFullYear();
+  const iso = d => { const p=n=>String(n).padStart(2,"0"); return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`; };
+
+  // 1) числовая дата dd.mm(.yyyy)
+  let m = s.match(/\b(\d{1,2})[.\/](\d{1,2})(?:[.\/](\d{2,4}))?\b/);
+  if(m){
+    let d=+m[1], mo=+m[2]-1, y=m[3]?(+m[3]<100?2000+(+m[3]):+m[3]):curY;
+    const dt=new Date(y,mo,d);
+    if(!isNaN(dt) && mo>=0 && mo<=11){ if(!m[3] && dt<today) dt.setFullYear(curY+1); return iso(dt); }
+  }
+  // 2) «29 июня» (+ необязательный год) — приоритетнее «до конца …»
+  m = s.match(new RegExp("\\b(\\d{1,2})\\s+"+MONTH_RE+"(?:\\s+(\\d{4}))?"));
+  if(m){
+    const mo = monthIndex(m[2]);
+    if(mo>=0){
+      let d=+m[1], y=m[3]?+m[3]:curY;
+      const dt=new Date(y,mo,d);
+      if(!isNaN(dt)){ if(!m[3] && dt<today) dt.setFullYear(curY+1); return iso(dt); }
+    }
+  }
+  // 3) относительные
+  if(/послезавтра/.test(s)){ const d=new Date(today); d.setDate(d.getDate()+2); return iso(d); }
+  if(/завтра/.test(s)){ const d=new Date(today); d.setDate(d.getDate()+1); return iso(d); }
+  if(/сегодня/.test(s)){ return iso(today); }
+  m = s.match(/через\s+(\d{1,2})\s+(?:дн|день|дня|дней)/);
+  if(m){ const d=new Date(today); d.setDate(d.getDate()+(+m[1])); return iso(d); }
+  // 4) «до конца <месяца>» / «до конца месяца» / «до конца [года]»
+  m = s.match(new RegExp("до конца\\s+"+MONTH_RE));
+  if(m){ const mo=monthIndex(m[1]); if(mo>=0) return iso(new Date(curY,mo,lastDayOfMonth(curY,mo))); }
+  if(/до конца месяца/.test(s)){ const mo=today.getMonth(); return iso(new Date(curY,mo,lastDayOfMonth(curY,mo))); }
+  m = s.match(/до конца\s+(\d{4})?\s*года/);
+  if(m){ const y=m[1]?+m[1]:curY; return iso(new Date(y,11,31)); }
+  return "";
+}
+
+// Возвращает фамилию в именительном падеже из дательного («камалову» → «Камалов») или ""
+function parseRespFromText(text){
+  const tokens = (text||"").toLowerCase().match(/[а-яё]{4,}/g) || [];
+  for(let i=0;i<tokens.length;i++){
+    const w = tokens[i];
+    let sur = null;
+    if(w.endsWith("скому")) sur = w.slice(0,-5)+"ский";
+    else if(w.endsWith("цкому")) sur = w.slice(0,-5)+"цкий";
+    else if(/(ову|еву|ёву)$/.test(w) && w.length>=5) sur = w.slice(0,-1);
+    // -ин (Никитину): только если это первое слово фразы (иначе путаем с «причину», «величину»…)
+    else if(/(ину|ыну)$/.test(w) && w.length>=5 && i===0) sur = w.slice(0,-1);
+    if(sur) return cap(sur);
+  }
+  return "";
+}
+
+// Предзаполняет пустые поля «Срок» и «Ответственный» из текста поручения.
+function autoFillFromText(notify){
+  const text = $("#fText").value;
+  if(!text) return [];
+  const filled = [];
+  const dl = $("#fDeadline"), rp = $("#fResp");
+  if(dl && !dl.value){ const v = parseDeadlineFromText(text); if(v){ dl.value = v; filled.push("срок"); } }
+  if(rp && !rp.value.trim()){ const nm = parseRespFromText(text); if(nm){ rp.value = nm; filled.push("ответственного"); } }
+  if(notify && filled.length) toast("Заполнил "+filled.join(" и ")+" — проверьте перед сохранением");
+  return filled;
+}
+
+/* ============================================================
    CSV PARSER (handles quotes & escaping)
    ============================================================ */
 function parseCSV(text){
@@ -815,6 +897,7 @@ function startRecognition(){
       baseTextBeforeRec = (baseTextBeforeRec + final).replace(/\s+/g," ");
       if(!/\s$/.test(baseTextBeforeRec)) baseTextBeforeRec += " ";
       $("#fText").value = baseTextBeforeRec.trim();
+      autoFillFromText(true);   // распознать срок и ответственного из фразы
     }
     $("#fInterim").textContent = interim;
     pendingVoice = true;
@@ -937,6 +1020,8 @@ function wire(){
   $("#modalCancel").addEventListener("click", closeTaskModal);
   $("#modalSave").addEventListener("click", saveTask);
   $("#fMic").addEventListener("click", startRecognition);
+  // распознать срок/ответственного и из набранного вручную текста
+  $("#fText").addEventListener("blur", () => autoFillFromText(true));
   $("#taskModalBg").addEventListener("click", e => { if(e.target.id==="taskModalBg") closeTaskModal(); });
 
   // list actions (delegated)
